@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import json
+import logging
 from typing import Any, Iterator, Mapping
 
 from graph.chatbi_graph import MAX_SQL_ATTEMPTS, TEMPLATE_SINGLE_TABLE, build_chatbi_graph
 from graph.semantic_model import get_table_model
+
+log = logging.getLogger(__name__)
 
 
 def _step(step: int, content: str) -> dict[str, Any]:
@@ -171,4 +175,10 @@ def stream_chatbi_steps(user_query: str) -> Iterator[Mapping[str, Any]]:
             if isinstance(payload, dict):
                 merged.update(payload)
             for ev in _events_after_node(str(node), merged):
+                log.info(
+                    "chatbi_stage node=%s event=%s payload=%s",
+                    node,
+                    ev.get("event"),
+                    json.dumps(ev, ensure_ascii=False, default=str),
+                )
                 yield ev

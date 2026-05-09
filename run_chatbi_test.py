@@ -1,6 +1,6 @@
 """本地 ChatBI 测试入口。
 
-默认**逐步打印**（每完成一个图节点就输出，不等整轮结束）：
+默认**分阶段输出日志**（每完成一个图节点就打 INFO，不等整轮结束）：
 
   cd d:\\DevelopProject\\chatbi
   python run_chatbi_test.py -q "按区域统计订单金额"
@@ -10,61 +10,23 @@
 
   python run_chatbi_test.py --final -q "按区域统计订单金额"
 
-NDJSON 流式（每行一个 JSON，便于管道）：
-
-  python run_chatbi_test.py --ndjson -q "按区域统计订单金额"
-
+NDJSON 选项已废弃（阶段信息均在 INFO 日志的 payload 中）。
 在项目根目录 `.env` 中配置 `DASHSCOPE_API_KEY`、`DATABASE_URL` 即可走通义与数据库链路。
 """
 
 from __future__ import annotations
 
 import argparse
-import json
-import sys
+import logging
 
+from graph.logging_setup import configure_chatbi_logging
 
-def _configure_stdout_line_buffering() -> None:
-    try:
-        sys.stdout.reconfigure(line_buffering=True)  # type: ignore[attr-defined]
-    except Exception:
-        pass
-
-
-def _emit_ndjson(obj: dict) -> None:
-    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
-    sys.stdout.flush()
-
-
-def _emit_pretty(ev: dict) -> None:
-    et = ev.get("event")
-    if et == "start":
-        print(f">>> 开始处理：{ev.get('query', '')!r}\n", flush=True)
-        return
-    if et == "end":
-        print("\n>>> 结束\n", flush=True)
-        return
-    if et == "error":
-        print(f"\n!!! 错误：{ev.get('message')}\n", flush=True)
-        return
-    if et == "progress":
-        print(f"\n… {ev.get('message', '')}\n", flush=True)
-        return
-    if et == "terminal":
-        t = ev.get("terminal")
-        if t != "success":
-            print(f"\n—— 结束状态：{t} ——\n", flush=True)
-        return
-    if et == "step":
-        content = ev.get("content", "")
-        print("\n" + content.strip() + "\n", flush=True)
-        return
-    print(json.dumps(ev, ensure_ascii=False), flush=True)
+log = logging.getLogger(__name__)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="ChatBI 单轮测试（默认分步流式打印；可用 --final 只打最终答案）"
+        description="ChatBI 单轮测试（分阶段日志见 graph.chatbi_stream INFO；可用 --final 只记录最终答案）"
     )
     parser.add_argument(
         "query_positional",
@@ -81,49 +43,35 @@ def main() -> int:
     parser.add_argument(
         "--final",
         action="store_true",
-        help="非流式：阻塞到结束，只打印最终 final_answer 一行",
+        help="非流式：阻塞到结束，只记录最终 final_answer 一行日志",
     )
     parser.add_argument(
         "--ndjson",
         action="store_true",
-        help="流式时使用 NDJSON（每行一个 JSON）；默认为人可读分步打印",
+        help="已废弃：阶段日志统一为 INFO（含 JSON payload），与默认相同",
     )
     args = parser.parse_args()
     query = args.query or args.query_positional or "asin为B003GHI001和asin为B003GHI002的物流费用谁多"
+
+    configure_chatbi_logging()
 
     if args.final:
         from graph.chatbi_graph import run_chatbi
 
         state = run_chatbi(query)
         reply = (state.get("final_answer") or "").strip()
-        print(reply or "（未生成回复）", flush=True)
+        log.info("%s", reply or "（未生成回复）")
         return 0
 
     from graph.chatbi_stream import stream_chatbi_steps
 
-    _configure_stdout_line_buffering()
-
+    log.info("chatbi_cli_start query=%r", query)
     try:
-        if args.ndjson:
-            _emit_ndjson({"event": "start", "query": query})
-        else:
-            _emit_pretty({"event": "start", "query": query})
-
-        for ev in stream_chatbi_steps(query):
-            if args.ndjson:
-                _emit_ndjson(dict(ev))
-            else:
-                _emit_pretty(dict(ev))
-
-        if args.ndjson:
-            _emit_ndjson({"event": "end"})
-        else:
-            _emit_pretty({"event": "end"})
-    except Exception as e:  # noqa: BLE001
-        if args.ndjson:
-            _emit_ndjson({"event": "error", "message": str(e)})
-        else:
-            _emit_pretty({"event": "error", "message": str(e)})
+        for _ev in stream_chatbi_steps(query):
+            pass
+        log.info("chatbi_cli_done")
+    except Exception:  # noqa: BLE001
+        log.exception("chatbi_cli_failed")
         return 1
     return 0
 

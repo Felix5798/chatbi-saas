@@ -1,0 +1,45 @@
+:root {
+  --text: #1c1917;
+  --text-muted: #57534e;
+  --bg: #fafaf9;
+  --surface: #ffffff;
+  --border: #e7e5e4;
+  --accent: #4f46e5;
+  --danger: #b91c1c;
+  font-family: system-ui, 'Segoe UI', Roboto, 'PingFang SC', sans-serif;
+  line-height: 1.5;
+  color: var(--text);
+  background: var(--bg);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text: #f5f5f4;
+    --text-muted: #a8a29e;
+    --bg: #0c0a09;
+    --surface: #1c1917;
+    --border: #292524;
+    --accent: #818cf8;
+    --danger: #f87171;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+code {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.9em;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--surface) 70%, var(--border));
+}
+
+#app {
+  min-height: 100vh;
+}

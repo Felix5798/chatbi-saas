@@ -1,8 +1,8 @@
 """Run minimal LangGraph + 通义 demo。
 
-在项目根目录执行（会读取根目录 `.env` 中的 `DASHSCOPE_API_KEY`）:
+在 backend 目录执行（会读取仓库根目录 `.env` 中的 `DASHSCOPE_API_KEY`）:
 
-  cd d:\\DevelopProject\\chatbi
+  cd d:\\DevelopProject\\chatbi\\backend
   python -m demo.run_langgraph_demo
 
 可选环境变量（`.env` 或 shell）:

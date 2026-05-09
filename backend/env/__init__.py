@@ -1,10 +1,11 @@
-"""项目环境加载：从仓库根目录读取 `.env`（`.env` 文件保留在根目录，不放入本目录）。"""
+"""项目环境加载：从仓库根目录读取 `.env`（与 `backend/` 同级：`chatbi/.env`）。"""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-_PROJECT_ROOT = Path(__file__).resolve().parent.parent
+# backend/env → 仓库根目录（与 `.env` 同级：chatbi/.env）
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 def load_dotenv_if_available() -> None:

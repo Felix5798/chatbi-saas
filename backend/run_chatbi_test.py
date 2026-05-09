@@ -2,16 +2,14 @@
 
 默认**分阶段输出日志**（每完成一个图节点就打 INFO，不等整轮结束）：
 
-  cd d:\\DevelopProject\\chatbi
+  cd d:\\DevelopProject\\chatbi\\backend
   python run_chatbi_test.py -q "按区域统计订单金额"
-  python run_chatbi_test.py "你好"
 
-仅最终一行（旧行为）：
+仅最终一行：
 
   python run_chatbi_test.py --final -q "按区域统计订单金额"
 
-NDJSON 选项已废弃（阶段信息均在 INFO 日志的 payload 中）。
-在项目根目录 `.env` 中配置 `DASHSCOPE_API_KEY`、`DATABASE_URL` 即可走通义与数据库链路。
+在仓库根目录 `.env` 中配置 `DASHSCOPE_API_KEY`、`DATABASE_URL`。
 """
 
 from __future__ import annotations

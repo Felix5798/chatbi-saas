@@ -59,7 +59,16 @@ WAREHOUSE_INVENTORY = SingleTableModel(
 SALES_PROFIT_HOUR = SingleTableModel(
     table="dws_sales_profit_hour",
     table_alias="t",
-    dimensions=("puid", "shop_id", "asin", "parent_asin", "sku", "spu"),
+    dimensions=(
+        "stat_date",
+        "stat_hour",
+        "puid",
+        "shop_id",
+        "asin",
+        "parent_asin",
+        "sku",
+        "spu",
+    ),
     metrics=(
         "sales_amount",
         "sales_amount_no_tax",
@@ -80,6 +89,8 @@ SALES_PROFIT_HOUR = SingleTableModel(
         "profit",
     ),
     dimension_labels={
+        "stat_date": "统计日期(天粒度，字段 stat_date)",
+        "stat_hour": "统计小时(小时粒度，字段 stat_hour)",
         "puid": "电商公司主账号ID",
         "shop_id": "店铺ID",
         "asin": "商品ASIN",
@@ -106,8 +117,33 @@ SALES_PROFIT_HOUR = SingleTableModel(
         "amazon_over_storage_fee": "亚马逊超量仓储费(求和)",
         "profit": "利润(求和)",
     },
-    description="销售利润宽表：按主账号、店铺、商品ASIN维度统计销售额、各项费用、成本及最终利润。统计维度为小时和天",
-    match_keywords=("销售", "利润", "销售额", "佣金", "广告费", "成本", "仓储费", "物流费", "亚马逊", "店铺", "商品", "asin", "erp"),
+    description=(
+        "销售利润宽表：支持按 stat_date（日）、stat_hour（小时）及主账号、店铺、商品等维度统计销售额、费用、成本与利润。"
+        "按天汇总用 stat_date GROUP BY；按小时趋势用 stat_hour GROUP BY；可同时保留商品维度。"
+    ),
+    match_keywords=(
+        "销售",
+        "利润",
+        "销售额",
+        "佣金",
+        "广告费",
+        "成本",
+        "仓储费",
+        "物流费",
+        "亚马逊",
+        "店铺",
+        "商品",
+        "asin",
+        "erp",
+        "小时",
+        "天",
+        "日",
+        "日期",
+        "时间",
+        "趋势",
+        "stat_date",
+        "stat_hour",
+    ),
 )
 
 TABLE_CATALOG: tuple[SingleTableModel, ...] = (WAREHOUSE_INVENTORY,SALES_PROFIT_HOUR)

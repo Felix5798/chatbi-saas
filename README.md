@@ -1,37 +1,35 @@
-# ChatBI（FastAPI）
+# ChatBI
 
-## 启动
+前后端分目录：**`backend/`**（FastAPI + LangGraph）、**`frontend/`**（Vue 3 + Vite）。
 
-在项目根目录 `d:\DevelopProject\chatbi`：
+仓库根目录可放置 **`.env`**（与 `backend` 同级），供 `backend/env` 加载（`DASHSCOPE_API_KEY`、`DATABASE_URL` 等）。
+
+## Backend
 
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
+cd d:\DevelopProject\chatbi\backend
 pip install -r .\requirements.txt
 uvicorn main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-兼容：`uvicorn api.testapi:app`（与 `main:app` 相同）。
+- Swagger：`http://127.0.0.1:8000/docs`
+- 流式：`POST /chatbi/stream`（SSE）、`GET /chatbi/stream?query=...`
+- 同步：`POST /chatbi/run`
 
-## 接口说明
+CLI 测试：`python run_chatbi_test.py -q "你的问题"`
 
-- `GET /health`：存活检查  
-- `POST /chatbi/run`：整轮跑完后一次性返回 JSON（非流式）  
-- `POST /chatbi/stream`：**SSE 流式**，body `{"query":"..."}`，`text/event-stream`  
-- `GET /chatbi/stream?query=...`：同上，便于浏览器 `EventSource`  
+HTTP 示例：`python examples\call_chatbi_api_demo.py`
 
-阶段日志在服务端进程里以 **logging INFO** 输出（见 `graph.chatbi_stream`）。
-
-## 示例客户端（推荐流式）
+## Frontend（Vue 3）
 
 ```powershell
-python .\examples\call_chatbi_api_demo.py
-python .\examples\call_chatbi_api_demo.py "你的问题"
-python .\examples\call_chatbi_api_demo.py --sync "你的问题"
+cd d:\DevelopProject\chatbi\frontend
+copy .env.example .env.development   # 可选；已提供默认 API 地址
+npm install
+npm run dev
 ```
 
-```powershell
-curl -N -X POST http://127.0.0.1:8000/chatbi/stream -H "Content-Type: application/json" -d "{\"query\":\"你好\"}"
-```
+浏览器打开 Vite 提示的地址（一般为 `http://localhost:5173`）。  
+前端通过环境变量 **`VITE_API_BASE`** 指向后端（默认 `http://127.0.0.1:8000`）；后端已在 `main.py` 中为 `localhost:5173` / `127.0.0.1:5173` 开启 CORS。
 
-Swagger：`http://127.0.0.1:8000/docs`
+生产构建：`npm run build`，静态文件在 `frontend/dist`，可由任意静态服务器或 Nginx 托管。

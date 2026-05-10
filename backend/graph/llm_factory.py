@@ -1,4 +1,4 @@
-"""通义千问 Chat 模型：优先环境变量，无 Key 时返回 None（走本地桩逻辑）。"""
+"""通义千问 Chat 模型：从环境变量读取配置；无 Key 时返回 None。"""
 
 from __future__ import annotations
 

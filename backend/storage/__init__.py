@@ -10,7 +10,6 @@ from storage.mongo_context import (
 from storage.mysql_conversations import (
     create_conversation,
     delete_conversation_row,
-    ensure_conversations_table,
     get_conversation,
     list_conversations,
     touch_conversation,
@@ -24,7 +23,6 @@ __all__ = [
     "load_turns",
     "create_conversation",
     "delete_conversation_row",
-    "ensure_conversations_table",
     "get_conversation",
     "list_conversations",
     "touch_conversation",

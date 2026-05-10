@@ -15,13 +15,6 @@ from typing import Annotated, Any, Literal, TypedDict
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
 
-from graph.llm_degradation import (
-    fallback_analyze_dims_metrics,
-    fallback_generate_sql,
-    fallback_need_sql,
-    fallback_pick_table,
-    fallback_summarize_answer,
-)
 from graph.llm_factory import try_make_chat_model
 from graph.semantic_model import (
     TABLE_CATALOG,
@@ -58,7 +51,7 @@ class ChatBiState(TypedDict, total=False):
     query_result_preview: list[dict[str, Any]]
     phase: str
     final_answer: str
-    terminal: Literal["refuse", "sql_error", "success"]
+    terminal: Literal["refuse", "sql_error", "success", "llm_error"]
 
 
 def _parse_json_object(text: str) -> dict[str, Any]:
@@ -90,6 +83,31 @@ def _user_block(state: ChatBiState, current_question: str) -> str:
     if ctx:
         return f"{ctx}\n\n---\n\n当前用户问题：\n{current_question}"
     return current_question
+
+
+_MSG_NO_API_KEY = (
+    "大模型不可用：请配置环境变量 DASHSCOPE_API_KEY 后重试。"
+)
+_MSG_MODEL_FAILED = "大模型调用失败，请稍后重试或检查网络与 API Key。"
+_MSG_MODEL_OUTPUT = "大模型返回内容无法解析为所需格式，已终止本轮。"
+_MSG_ANALYSIS_INCOMPLETE = "大模型未返回有效的维度或指标，已终止本轮。"
+
+
+def _llm_error_return(
+    message: str,
+    *,
+    node: str,
+    system_text: str,
+    user_text: str,
+    assistant: str = "",
+) -> dict[str, Any]:
+    a = (assistant or message).strip()
+    return {
+        **_llm_trace(node, system_text=system_text, user_text=user_text, assistant=a),
+        "final_answer": message.strip(),
+        "terminal": "llm_error",
+        "phase": "done",
+    }
 
 
 def _llm_trace(
@@ -124,21 +142,35 @@ def classify_need_sql(state: ChatBiState) -> dict[str, Any]:
     user_text = _user_block(state, q)
     llm = try_make_chat_model()
     if llm is None:
-        return {"need_sql": fallback_need_sql(q), "phase": "classified"}
+        return _llm_error_return(
+            _MSG_NO_API_KEY,
+            node="classify_need_sql",
+            system_text=sys_text,
+            user_text=user_text,
+        )
     sys = SystemMessage(content=sys_text)
     human = HumanMessage(content=user_text)
     try:
         out = llm.invoke([sys, human])
         text = out.content if isinstance(out.content, str) else str(out.content)
-        try:
-            data = _parse_json_object(text)
-            need = bool(data.get("need_sql"))
-        except (json.JSONDecodeError, ValueError, TypeError):
-            need = fallback_need_sql(q)
-            text = f"{text}\n（解析失败，已规则回退 need_sql={need}）"
-    except Exception:
-        need = fallback_need_sql(q)
-        text = f"（模型调用异常，已规则回退 need_sql={need}）"
+    except Exception as e:
+        return _llm_error_return(
+            f"{_MSG_MODEL_FAILED}（{type(e).__name__}）",
+            node="classify_need_sql",
+            system_text=sys_text,
+            user_text=user_text,
+        )
+    try:
+        data = _parse_json_object(text)
+        need = bool(data.get("need_sql"))
+    except (json.JSONDecodeError, ValueError, TypeError) as e:
+        return _llm_error_return(
+            f"{_MSG_MODEL_OUTPUT}（{e}）",
+            node="classify_need_sql",
+            system_text=sys_text,
+            user_text=user_text,
+            assistant=text.strip(),
+        )
     return {
         **_llm_trace(
             "classify_need_sql",
@@ -164,7 +196,7 @@ def select_template(state: ChatBiState) -> dict[str, Any]:
 
 
 def pick_table_from_catalog(state: ChatBiState) -> dict[str, Any]:
-    """从 TABLE_CATALOG 清单中选一张物理表（LLM + 关键词降级）。"""
+    """从 TABLE_CATALOG 清单中选一张物理表（仅 LLM）。"""
     q = state["user_query"]
     user_text = _user_block(state, q)
     allowed = [m.table for m in TABLE_CATALOG]
@@ -177,37 +209,51 @@ def pick_table_from_catalog(state: ChatBiState) -> dict[str, Any]:
         f"{catalog_text}"
     )
     if llm is None:
-        picked = fallback_pick_table(q)
-        return {
-            "target_table": picked.table,
-            "table_pick_reason": "（离线）根据关键词在表清单中匹配。",
-            "phase": "table_picked",
-        }
+        return _llm_error_return(
+            _MSG_NO_API_KEY,
+            node="pick_table_from_catalog",
+            system_text=sys_text,
+            user_text=user_text,
+        )
     sys = SystemMessage(content=sys_text)
     human = HumanMessage(content=user_text)
     try:
         out = llm.invoke([sys, human])
         text = out.content if isinstance(out.content, str) else str(out.content)
+    except Exception as e:
+        return _llm_error_return(
+            f"{_MSG_MODEL_FAILED}（{type(e).__name__}）",
+            node="pick_table_from_catalog",
+            system_text=sys_text,
+            user_text=user_text,
+        )
+    try:
         data = _parse_json_object(text)
-        name = str(data.get("table", "")).strip()
-        reason = str(data.get("reason", "")).strip()
-        if name not in allowed:
-            picked = fallback_pick_table(q)
-            name = picked.table
-            reason = reason or "模型返回的表名不在清单，已按关键词回退。"
-    except Exception:
-        picked = fallback_pick_table(q)
-        name = picked.table
-        reason = "模型不可用或解析失败，已按关键词回退。"
-        text = "（异常，已关键词回退）"
-    else:
-        text = text.strip()
+    except (json.JSONDecodeError, ValueError, TypeError) as e:
+        return _llm_error_return(
+            f"{_MSG_MODEL_OUTPUT}（{e}）",
+            node="pick_table_from_catalog",
+            system_text=sys_text,
+            user_text=user_text,
+            assistant=text.strip(),
+        )
+    name = str(data.get("table", "")).strip()
+    reason = str(data.get("reason", "")).strip()
+    if name not in allowed:
+        return _llm_error_return(
+            f"模型返回的表名不在允许清单内：`{name}`。允许：{allowed}。",
+            node="pick_table_from_catalog",
+            system_text=sys_text,
+            user_text=user_text,
+            assistant=text.strip(),
+        )
+    text_out = text.strip()
     return {
         **_llm_trace(
             "pick_table_from_catalog",
             system_text=sys_text,
             user_text=user_text,
-            assistant=text,
+            assistant=text_out,
         ),
         "target_table": name,
         "table_pick_reason": reason,
@@ -241,35 +287,47 @@ def analyze_dims_metrics(state: ChatBiState) -> dict[str, Any]:
         '{"dimensions":["..."],"metrics":["..."],"analysis_summary":"中文简要说明选用理由与口径"}'
     )
     if llm is None:
-        dims, mets, summary = fallback_analyze_dims_metrics(q, meta)
-        return {
-            "dimensions": dims,
-            "metrics": mets,
-            "analysis_summary": prefix + summary,
-            "phase": "analysis_ready",
-        }
+        return _llm_error_return(
+            _MSG_NO_API_KEY,
+            node="analyze_dims_metrics",
+            system_text=sys_text,
+            user_text=user_text,
+        )
     sys = SystemMessage(content=sys_text)
     human = HumanMessage(content=user_text)
     try:
         out = llm.invoke([sys, human])
         text = out.content if isinstance(out.content, str) else str(out.content)
-        try:
-            data = _parse_json_object(text)
-            dims = [str(x) for x in data.get("dimensions", []) if str(x) in meta.dimensions]
-            mets = [str(x) for x in data.get("metrics", []) if str(x) in meta.metrics]
-            summary = str(data.get("analysis_summary", "")).strip()
-            if not dims:
-                dims = [meta.dimensions[0]]
-            if not mets:
-                mets = [meta.metrics[0]]
-            if not summary:
-                summary = "已根据问题选择维度与指标。"
-        except (json.JSONDecodeError, ValueError, TypeError):
-            dims, mets, summary = fallback_analyze_dims_metrics(q, meta)
-            text = f"{text}\n（解析失败，已规则回退）"
-    except Exception:
-        dims, mets, summary = fallback_analyze_dims_metrics(q, meta)
-        text = "（模型调用异常，已规则回退）"
+    except Exception as e:
+        return _llm_error_return(
+            f"{_MSG_MODEL_FAILED}（{type(e).__name__}）",
+            node="analyze_dims_metrics",
+            system_text=sys_text,
+            user_text=user_text,
+        )
+    try:
+        data = _parse_json_object(text)
+        dims = [str(x) for x in data.get("dimensions", []) if str(x) in meta.dimensions]
+        mets = [str(x) for x in data.get("metrics", []) if str(x) in meta.metrics]
+        summary = str(data.get("analysis_summary", "")).strip()
+        if not dims or not mets:
+            return _llm_error_return(
+                _MSG_ANALYSIS_INCOMPLETE,
+                node="analyze_dims_metrics",
+                system_text=sys_text,
+                user_text=user_text,
+                assistant=text.strip(),
+            )
+        if not summary:
+            summary = "已根据问题选择维度与指标。"
+    except (json.JSONDecodeError, ValueError, TypeError) as e:
+        return _llm_error_return(
+            f"{_MSG_MODEL_OUTPUT}（{e}）",
+            node="analyze_dims_metrics",
+            system_text=sys_text,
+            user_text=user_text,
+            assistant=text.strip(),
+        )
     return {
         **_llm_trace(
             "analyze_dims_metrics",
@@ -301,10 +359,6 @@ def generate_sql(state: ChatBiState) -> dict[str, Any]:
     prev_error = _sql_regeneration_feedback(state)
     dims = state.get("dimensions", [])
     mets = state.get("metrics", [])
-    llm = try_make_chat_model()
-    if llm is None:
-        sql = fallback_generate_sql(meta, dims, mets, prev_error)
-        return {"sql": sql, "sql_attempts": attempts, "phase": "sql_generating"}
     err = f"\n上次错误（请修正 SQL）：\n{prev_error}" if prev_error else ""
     sys_text = (
         "你是 SQL 生成器。只输出一条可在 MySQL 8 上直接执行的 SELECT（单语句），"
@@ -321,19 +375,36 @@ def generate_sql(state: ChatBiState) -> dict[str, Any]:
         "生成单表查询 SQL。"
     )
     user_text = _user_block(state, core_human)
+    llm = try_make_chat_model()
+    if llm is None:
+        return _llm_error_return(
+            _MSG_NO_API_KEY,
+            node="generate_sql",
+            system_text=sys_text,
+            user_text=user_text,
+        )
     sys = SystemMessage(content=sys_text)
     human = HumanMessage(content=user_text)
     try:
         out = llm.invoke([sys, human])
         text = out.content if isinstance(out.content, str) else str(out.content)
-        try:
-            sql = _extract_sql(text)
-        except ValueError:
-            sql = fallback_generate_sql(meta, dims, mets, prev_error)
-            text = f"{text}\n（无法解析 SQL，已规则回退）"
-    except Exception:
-        sql = fallback_generate_sql(meta, dims, mets, prev_error)
-        text = "（模型调用异常，已规则回退生成 SQL）"
+    except Exception as e:
+        return _llm_error_return(
+            f"{_MSG_MODEL_FAILED}（{type(e).__name__}）",
+            node="generate_sql",
+            system_text=sys_text,
+            user_text=user_text,
+        )
+    try:
+        sql = _extract_sql(text)
+    except ValueError as e:
+        return _llm_error_return(
+            f"{_MSG_MODEL_OUTPUT}（{e}）",
+            node="generate_sql",
+            system_text=sys_text,
+            user_text=user_text,
+            assistant=text.strip(),
+        )
     return {
         **_llm_trace(
             "generate_sql",
@@ -392,7 +463,6 @@ def summarize_answer(state: ChatBiState) -> dict[str, Any]:
     n = int(state.get("query_row_count") or 0)
     preview = state.get("query_result_preview") or []
     preview_json = json.dumps(preview, ensure_ascii=False, default=str)[:6000]
-    llm = try_make_chat_model()
     sys_text = (
         "你是数据分析助手。查询已在数据库执行。根据下方「结果节选」用 2～5 句中文给出简要结论，"
         "可概括行数或明显趋势；勿重复粘贴完整 SQL；勿编造节选之外的数据。"
@@ -402,35 +472,33 @@ def summarize_answer(state: ChatBiState) -> dict[str, Any]:
         f"返回行数（最多截断预览）：{n}\n结果节选（JSON）：\n{preview_json}"
     )
     user_text = _user_block(state, core_human)
+    llm = try_make_chat_model()
     if llm is None:
-        text = fallback_summarize_answer(
-            analysis,
-            sql,
-            cause="no_llm",
-            query_row_count=n,
-            preview_json=preview_json,
+        return _llm_error_return(
+            _MSG_NO_API_KEY,
+            node="summarize_answer",
+            system_text=sys_text,
+            user_text=user_text,
         )
-        return {"final_answer": text, "terminal": "success", "phase": "done"}
     sys = SystemMessage(content=sys_text)
     human = HumanMessage(content=user_text)
     try:
         out = llm.invoke([sys, human])
         content = out.content if isinstance(out.content, str) else str(out.content)
-        if not str(content).strip():
-            content = fallback_summarize_answer(
-                analysis,
-                sql,
-                cause="model_error",
-                query_row_count=n,
-                preview_json=preview_json,
-            )
-    except Exception:
-        content = fallback_summarize_answer(
-            analysis,
-            sql,
-            cause="model_error",
-            query_row_count=n,
-            preview_json=preview_json,
+    except Exception as e:
+        return _llm_error_return(
+            f"{_MSG_MODEL_FAILED}（{type(e).__name__}）",
+            node="summarize_answer",
+            system_text=sys_text,
+            user_text=user_text,
+        )
+    if not str(content).strip():
+        return _llm_error_return(
+            "大模型返回空内容，无法生成结论。",
+            node="summarize_answer",
+            system_text=sys_text,
+            user_text=user_text,
+            assistant=str(content),
         )
     trace_out = content if isinstance(content, str) else str(content)
     return {
@@ -460,8 +528,28 @@ def sql_retry_exhausted(state: ChatBiState) -> dict[str, Any]:
     return {"final_answer": msg, "terminal": "sql_error", "phase": "done"}
 
 
-def route_after_classify(state: ChatBiState) -> Literal["need", "skip"]:
+def route_after_classify(state: ChatBiState) -> Literal["need", "skip", "error"]:
+    if state.get("terminal") == "llm_error":
+        return "error"
     return "need" if state.get("need_sql") else "skip"
+
+
+def route_after_pick_table(state: ChatBiState) -> Literal["ok", "error"]:
+    if state.get("terminal") == "llm_error":
+        return "error"
+    return "ok"
+
+
+def route_after_analyze_dims_metrics(state: ChatBiState) -> Literal["ok", "error"]:
+    if state.get("terminal") == "llm_error":
+        return "error"
+    return "ok"
+
+
+def route_after_generate_sql(state: ChatBiState) -> Literal["continue", "error"]:
+    if state.get("terminal") == "llm_error":
+        return "error"
+    return "continue"
 
 
 def route_after_validate(state: ChatBiState) -> Literal["ok", "retry", "fail"]:
@@ -499,13 +587,25 @@ def build_chatbi_graph() -> Any:
     g.add_conditional_edges(
         "classify_need_sql",
         route_after_classify,
-        {"need": "select_template", "skip": "refuse_reply"},
+        {"need": "select_template", "skip": "refuse_reply", "error": END},
     )
     g.add_edge("refuse_reply", END)
     g.add_edge("select_template", "pick_table_from_catalog")
-    g.add_edge("pick_table_from_catalog", "analyze_dims_metrics")
-    g.add_edge("analyze_dims_metrics", "generate_sql")
-    g.add_edge("generate_sql", "validate_sql")
+    g.add_conditional_edges(
+        "pick_table_from_catalog",
+        route_after_pick_table,
+        {"ok": "analyze_dims_metrics", "error": END},
+    )
+    g.add_conditional_edges(
+        "analyze_dims_metrics",
+        route_after_analyze_dims_metrics,
+        {"ok": "generate_sql", "error": END},
+    )
+    g.add_conditional_edges(
+        "generate_sql",
+        route_after_generate_sql,
+        {"continue": "validate_sql", "error": END},
+    )
     g.add_conditional_edges(
         "validate_sql",
         route_after_validate,

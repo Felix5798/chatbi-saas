@@ -33,24 +33,6 @@ def _get_engine():
     return _engine
 
 
-def ensure_conversations_table() -> None:
-    ddl = """
-    CREATE TABLE IF NOT EXISTS chatbi_conversations (
-      id BIGINT NOT NULL AUTO_INCREMENT,
-      conversation_id VARCHAR(64) NOT NULL,
-      puid VARCHAR(128) NOT NULL,
-      created_at DATETIME(6) NOT NULL,
-      updated_at DATETIME(6) NOT NULL,
-      PRIMARY KEY (id),
-      UNIQUE KEY uk_conversation_id (conversation_id),
-      KEY idx_puid (puid)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-    """
-    eng = _get_engine()
-    with eng.begin() as conn:
-        conn.execute(text(ddl))
-
-
 def create_conversation(puid: str) -> str:
     cid = str(uuid.uuid4())
     now = datetime.utcnow()

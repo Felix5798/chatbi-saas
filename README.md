@@ -13,10 +13,8 @@ uvicorn main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
 - Swagger：`http://127.0.0.1:8000/docs`
-- 流式：`POST /chatbi/stream`（SSE）、`GET /chatbi/stream?query=...`
+- 流式：`POST /chatbi/stream`（SSE）
 - 同步：`POST /chatbi/run`
-
-CLI 测试：`python run_chatbi_test.py -q "你的问题"`
 
 HTTP 示例：`python examples\call_chatbi_api_demo.py`
 

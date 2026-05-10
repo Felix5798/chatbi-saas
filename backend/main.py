@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
@@ -17,9 +16,6 @@ from graph.logging_setup import configure_chatbi_logging
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     configure_chatbi_logging()
-    from storage.mysql_conversations import ensure_conversations_table
-
-    await asyncio.to_thread(ensure_conversations_table)
     yield
 
 

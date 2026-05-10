@@ -29,6 +29,19 @@ def _labels_join(meta: Any, fields: list[str], labels: dict[str, str]) -> str:
 
 
 def _events_after_node(node: str, merged: dict[str, Any]) -> list[dict[str, Any]]:
+    if merged.get("terminal") == "llm_error" and node in (
+        "classify_need_sql",
+        "pick_table_from_catalog",
+        "analyze_dims_metrics",
+        "generate_sql",
+        "summarize_answer",
+    ):
+        msg = (merged.get("final_answer") or "").strip() or "模型调用失败。"
+        return [
+            _step(5, msg),
+            {"event": "terminal", "terminal": "llm_error"},
+        ]
+
     out: list[dict[str, Any]] = []
 
     if node == "classify_need_sql":

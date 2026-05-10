@@ -285,23 +285,5 @@ async def chatbi_stream_post(body: ChatBiChatRequest) -> StreamingResponse:
     )
 
 
-@router.get("/stream")
-async def chatbi_stream_get(
-    query: str = Query(..., min_length=1),
-    conversation_id: str | None = Query(None, description="省略则新建会话"),
-) -> StreamingResponse:
-    """SSE（GET）：便于浏览器 `EventSource`；puid 固定为服务端配置。"""
-    puid = CHATBI_FIXED_PUID
-    cid, is_new = _resolve_conversation(puid, conversation_id)
-    ctx = build_conversation_context_block(cid)
-    return _streaming_sse_response(
-        puid=puid,
-        conversation_id=cid,
-        new_conversation=is_new,
-        query=query,
-        context_block=ctx,
-    )
-
-
 def _sse(data: dict[str, Any]) -> bytes:
     return f"data: {json.dumps(data, ensure_ascii=False)}\n\n".encode("utf-8")

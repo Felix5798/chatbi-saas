@@ -3,18 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from datetime import datetime
-from typing import Any, AsyncIterator
+from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from api.chatbi_sse import streaming_sse_response
 from graph.chatbi_graph import run_chatbi
-from graph.chatbi_stream import stream_chatbi_steps
 from storage import (
     append_turn,
     build_conversation_context_block,
@@ -33,12 +32,6 @@ log = logging.getLogger(__name__)
 
 # 当前版本固定用户标识（与客户端入参解耦）
 CHATBI_FIXED_PUID = "1003"
-
-_SSE_HEADERS = {
-    "Cache-Control": "no-cache",
-    "Connection": "close",
-    "X-Accel-Buffering": "no",
-}
 
 
 class ChatBiChatRequest(BaseModel):
@@ -101,85 +94,6 @@ def _response_fields(state: Mapping[str, Any]) -> dict[str, Any]:
         "sql_attempts": state.get("sql_attempts"),
         "final_answer": state.get("final_answer"),
     }
-
-
-_NEXT_DONE = object()
-
-
-def _next_chunk_or_done(it: Iterator[Mapping[str, Any]]) -> Mapping[str, Any] | object:
-    try:
-        return next(it)
-    except StopIteration:
-        return _NEXT_DONE
-
-
-async def _sse_bytes_iter(
-    *,
-    puid: str,
-    conversation_id: str,
-    new_conversation: bool,
-    query: str,
-    context_block: str,
-) -> AsyncIterator[bytes]:
-    log.info(
-        "chatbi_sse_start puid=%s cid=%s new=%s query_len=%s",
-        puid,
-        conversation_id,
-        new_conversation,
-        len(query),
-    )
-    yield _sse(
-        {
-            "event": "start",
-            "puid": puid,
-            "conversation_id": conversation_id,
-            "new_conversation": new_conversation,
-            "query": query,
-        }
-    )
-    merged_acc: dict[str, Any] = {}
-    iterator = iter(
-        stream_chatbi_steps(
-            query,
-            conversation_context=context_block,
-            merged_accumulator=merged_acc,
-        )
-    )
-    try:
-        while True:
-            chunk = await asyncio.to_thread(_next_chunk_or_done, iterator)
-            if chunk is _NEXT_DONE:
-                break
-            yield _sse(dict(chunk))
-        yield _sse({"event": "end"})
-    except Exception as e:  # noqa: BLE001
-        log.exception("chatbi_sse_failed")
-        yield _sse({"event": "error", "message": str(e)})
-        yield _sse({"event": "end"})
-    finally:
-        await asyncio.to_thread(_persist_turn, puid, conversation_id, query, merged_acc)
-        log.info("chatbi_sse_finished")
-
-
-def _streaming_sse_response(
-    *,
-    puid: str,
-    conversation_id: str,
-    new_conversation: bool,
-    query: str,
-    context_block: str,
-) -> StreamingResponse:
-    return StreamingResponse(
-        _sse_bytes_iter(
-            puid=puid,
-            conversation_id=conversation_id,
-            new_conversation=new_conversation,
-            query=query,
-            context_block=context_block,
-        ),
-        media_type="text/event-stream; charset=utf-8",
-        headers=dict(_SSE_HEADERS),
-    )
 
 
 @router.get("/conversations", response_model=ConversationListResponse)
@@ -276,14 +190,11 @@ async def chatbi_stream_post(body: ChatBiChatRequest) -> StreamingResponse:
     puid = CHATBI_FIXED_PUID
     cid, is_new = _resolve_conversation(puid, body.conversation_id)
     ctx = build_conversation_context_block(cid)
-    return _streaming_sse_response(
+    return streaming_sse_response(
         puid=puid,
         conversation_id=cid,
         new_conversation=is_new,
         query=body.query,
         context_block=ctx,
+        persist_turn=_persist_turn,
     )
-
-
-def _sse(data: dict[str, Any]) -> bytes:
-    return f"data: {json.dumps(data, ensure_ascii=False)}\n\n".encode("utf-8")

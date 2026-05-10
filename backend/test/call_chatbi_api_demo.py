@@ -8,8 +8,8 @@
   uvicorn main:app --host 127.0.0.1 --port 8000
 
 再运行：
-  python backend/examples/call_chatbi_api_demo.py
-  python examples/call_chatbi_api_demo.py
+  python backend/test/call_chatbi_api_demo.py
+  python test/call_chatbi_api_demo.py
 
 环境变量：
   CHATBI_CONVERSATION_ID（可选，续聊时设置为首轮返回的 conversation_id）

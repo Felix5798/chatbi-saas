@@ -1,4 +1,4 @@
-"""语义层：多表清单，供路由选表与单表 SELECT 模板使用。"""
+"""数据库表语义元数据：多表清单，供选表与单表 SELECT 模板使用。"""
 
 from __future__ import annotations
 

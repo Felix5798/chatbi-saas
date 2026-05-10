@@ -240,7 +240,7 @@ async function onSend() {
     details: [],
     status: 'streaming',
   })
-  /** 必须用 messages 里的代理对象更新，闭包里的原始对象不会触发视图刷新 */
+  /** 必须改 messages 里那条代理，闭包里的对象不会触发逐条重绘 */
   function currentStreamingAssistant(): ChatMessage | undefined {
     const m = messages.value.find((x) => x.id === streamingAssistantId)
     return m?.role === 'assistant' ? m : undefined
@@ -435,9 +435,7 @@ function onKeydown(e: KeyboardEvent) {
               >
                 <div class="trace-block-head">
                   <span class="trace-block-title">思考过程</span>
-                  <span v-if="m.details.length" class="trace-block-count">
-                    {{ m.details.length }} 条
-                  </span>
+                  <span v-if="m.details.length" class="trace-block-count">{{ m.details.length }} 条</span>
                   <span v-if="m.status === 'streaming'" class="trace-live-badge">实时</span>
                 </div>
                 <pre class="trace-pre trace-pre-stream">{{ tracePreText(m) }}</pre>

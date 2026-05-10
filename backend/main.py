@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from api.chatbi_routes import router as chatbi_router
-from graph.logging_setup import configure_chatbi_logging
+from logconfig import configure_chatbi_logging
 
 
 @asynccontextmanager

@@ -9,7 +9,7 @@ _DEFAULT_FMT = "%(asctime)s %(levelname)s [%(name)s] %(message)s"
 
 
 def configure_chatbi_logging() -> None:
-    """为 graph / api / CLI 挂载 StreamHandler（stderr），默认 INFO。"""
+    """为各业务包挂载 StreamHandler（stderr），默认 INFO。"""
     level_name = os.environ.get("CHATBI_LOG_LEVEL", "INFO").upper()
     level = getattr(logging, level_name, logging.INFO)
     fmt = logging.Formatter(_DEFAULT_FMT)
@@ -20,7 +20,7 @@ def configure_chatbi_logging() -> None:
     else:
         root.setLevel(min(root.level, level))
 
-    for name in ("graph", "api", "__main__"):
+    for name in ("graph", "api", "llm", "storage", "metadata", "logconfig", "__main__"):
         lg = logging.getLogger(name)
         lg.setLevel(level)
         if not lg.handlers:

@@ -7,7 +7,7 @@ import logging
 from typing import Any, Iterator, Mapping
 
 from graph.chatbi_graph import MAX_SQL_ATTEMPTS, TEMPLATE_SINGLE_TABLE, build_chatbi_graph
-from graph.semantic_model import get_table_model
+from metadata.semantic_model import get_table_model
 
 log = logging.getLogger(__name__)
 

@@ -15,8 +15,7 @@ from typing import Annotated, Any, Literal, TypedDict
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
 
-from graph.llm_factory import try_make_chat_model
-from graph.semantic_model import (
+from metadata.semantic_model import (
     TABLE_CATALOG,
     SingleTableModel,
     all_allowed_table_names,
@@ -25,6 +24,7 @@ from graph.semantic_model import (
 )
 from graph.sql_executor import execute_select_readonly
 from graph.sql_validator import validate_select_sql
+from llm.llm_factory import try_make_chat_model
 
 MAX_SQL_ATTEMPTS = 3
 TEMPLATE_SINGLE_TABLE = "single_table_select"

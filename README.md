@@ -16,7 +16,7 @@ uvicorn main:app --host 127.0.0.1 --port 8000 --reload
 - 流式：`POST /chatbi/stream`（SSE）
 - 同步：`POST /chatbi/run`
 
-HTTP 示例：`python examples\call_chatbi_api_demo.py`
+HTTP 示例：`python test\call_chatbi_api_demo.py`
 
 ## Frontend（Vue 3）
 

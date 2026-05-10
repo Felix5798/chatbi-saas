@@ -164,16 +164,37 @@ def _events_after_node(node: str, merged: dict[str, Any]) -> list[dict[str, Any]
     return out
 
 
-def stream_chatbi_steps(user_query: str) -> Iterator[Mapping[str, Any]]:
+def stream_chatbi_steps(
+    user_query: str,
+    *,
+    conversation_context: str = "",
+    merged_accumulator: dict[str, Any] | None = None,
+) -> Iterator[Mapping[str, Any]]:
     """产出 step / progress / terminal 事件，供 CLI 或 SSE 使用。"""
     app = build_chatbi_graph()
-    merged: dict[str, Any] = {"user_query": user_query}
-    for update in app.stream({"user_query": user_query}, stream_mode="updates"):
+    merged: dict[str, Any] = {
+        "user_query": user_query,
+        "conversation_context": conversation_context,
+    }
+    if merged_accumulator is not None:
+        merged_accumulator.clear()
+        merged_accumulator.update(merged)
+    for update in app.stream(
+        {
+            "user_query": user_query,
+            "conversation_context": conversation_context,
+            "llm_traces": [],
+        },
+        stream_mode="updates",
+    ):
         if not isinstance(update, dict):
             continue
         for node, payload in update.items():
             if isinstance(payload, dict):
                 merged.update(payload)
+                if merged_accumulator is not None:
+                    merged_accumulator.clear()
+                    merged_accumulator.update(merged)
             for ev in _events_after_node(str(node), merged):
                 log.info(
                     "chatbi_stage node=%s event=%s payload=%s",

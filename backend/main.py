@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any
@@ -16,16 +17,21 @@ from graph.logging_setup import configure_chatbi_logging
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     configure_chatbi_logging()
+    from storage.mysql_conversations import ensure_conversations_table
+
+    await asyncio.to_thread(ensure_conversations_table)
     yield
 
 
 app = FastAPI(
     title="ChatBI API",
     description=(
-        "ChatBI 主流程：意图识别、选表、生成 SQL、校验执行与自然语言总结。"
-        " 阶段日志使用 logging INFO；实时推送请用 POST /chatbi/stream（SSE）。"
+        "ChatBI 多轮会话：puid 服务端固定为 1003；请求只需 query，可选 conversation_id。"
+        "会话元数据在 MySQL（chatbi_conversations），每轮完整上下文与 LLM prompt/回复在 MongoDB。"
+        "GET /chatbi/conversations 列出历史会话；GET /chatbi/conversations/{id}/turns 拉取全部轮次；DELETE 删除会话。"
+        "POST /chatbi/stream 为 SSE；阶段日志为 logging INFO。"
     ),
-    version="0.1.0",
+    version="0.2.0",
     lifespan=lifespan,
 )
 app.add_middleware(

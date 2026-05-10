@@ -7,9 +7,10 @@ from env import load_dotenv_if_available
 load_dotenv_if_available()
 
 import json
+import operator
 import re
 from collections.abc import Iterator, Mapping
-from typing import Any, Literal, TypedDict
+from typing import Annotated, Any, Literal, TypedDict
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
@@ -38,6 +39,8 @@ TEMPLATE_SINGLE_TABLE = "single_table_select"
 
 class ChatBiState(TypedDict, total=False):
     user_query: str
+    conversation_context: str
+    llm_traces: Annotated[list[dict[str, Any]], operator.add]
     need_sql: bool
     template_id: str
     target_table: str
@@ -82,20 +85,48 @@ def _extract_sql(text: str) -> str:
     raise ValueError("no SQL found in model output")
 
 
+def _user_block(state: ChatBiState, current_question: str) -> str:
+    ctx = (state.get("conversation_context") or "").strip()
+    if ctx:
+        return f"{ctx}\n\n---\n\n当前用户问题：\n{current_question}"
+    return current_question
+
+
+def _llm_trace(
+    node: str,
+    *,
+    system_text: str,
+    user_text: str,
+    assistant: str,
+) -> dict[str, Any]:
+    return {
+        "llm_traces": [
+            {
+                "node": node,
+                "prompts": [
+                    {"role": "system", "content": system_text},
+                    {"role": "user", "content": user_text},
+                ],
+                "assistant": assistant,
+            }
+        ]
+    }
+
+
 def classify_need_sql(state: ChatBiState) -> dict[str, Any]:
     q = state["user_query"]
+    sys_text = (
+        "你是数据分析意图分类器。仅输出 JSON："
+        '{"need_sql": true|false}。'
+        "若用户需要查库、统计、聚合、分组、趋势、对比业务指标等，need_sql 为 true；"
+        "闲聊、与业务数据无关、纯概念解释且不需要查表，为 false。"
+    )
+    user_text = _user_block(state, q)
     llm = try_make_chat_model()
     if llm is None:
         return {"need_sql": fallback_need_sql(q), "phase": "classified"}
-    sys = SystemMessage(
-        content=(
-            "你是数据分析意图分类器。仅输出 JSON："
-            '{"need_sql": true|false}。'
-            "若用户需要查库、统计、聚合、分组、趋势、对比业务指标等，need_sql 为 true；"
-            "闲聊、与业务数据无关、纯概念解释且不需要查表，为 false。"
-        )
-    )
-    human = HumanMessage(content=q)
+    sys = SystemMessage(content=sys_text)
+    human = HumanMessage(content=user_text)
     try:
         out = llm.invoke([sys, human])
         text = out.content if isinstance(out.content, str) else str(out.content)
@@ -104,9 +135,20 @@ def classify_need_sql(state: ChatBiState) -> dict[str, Any]:
             need = bool(data.get("need_sql"))
         except (json.JSONDecodeError, ValueError, TypeError):
             need = fallback_need_sql(q)
+            text = f"{text}\n（解析失败，已规则回退 need_sql={need}）"
     except Exception:
         need = fallback_need_sql(q)
-    return {"need_sql": need, "phase": "classified"}
+        text = f"（模型调用异常，已规则回退 need_sql={need}）"
+    return {
+        **_llm_trace(
+            "classify_need_sql",
+            system_text=sys_text,
+            user_text=user_text,
+            assistant=text.strip(),
+        ),
+        "need_sql": need,
+        "phase": "classified",
+    }
 
 
 def refuse_reply(state: ChatBiState) -> dict[str, Any]:
@@ -124,8 +166,16 @@ def select_template(state: ChatBiState) -> dict[str, Any]:
 def pick_table_from_catalog(state: ChatBiState) -> dict[str, Any]:
     """从 TABLE_CATALOG 清单中选一张物理表（LLM + 关键词降级）。"""
     q = state["user_query"]
+    user_text = _user_block(state, q)
     allowed = [m.table for m in TABLE_CATALOG]
     llm = try_make_chat_model()
+    catalog_text = format_table_catalog_for_llm()
+    sys_text = (
+        "你是选表助手。根据用户问题，从下列清单中选出唯一一张最相关的物理表。"
+        "只输出 JSON：{\"table\":\"<表名>\",\"reason\":\"一句话说明\"}。\n"
+        f"表名必须与下列之一完全一致：{allowed}。\n"
+        f"{catalog_text}"
+    )
     if llm is None:
         picked = fallback_pick_table(q)
         return {
@@ -133,16 +183,8 @@ def pick_table_from_catalog(state: ChatBiState) -> dict[str, Any]:
             "table_pick_reason": "（离线）根据关键词在表清单中匹配。",
             "phase": "table_picked",
         }
-    catalog_text = format_table_catalog_for_llm()
-    sys = SystemMessage(
-        content=(
-            "你是选表助手。根据用户问题，从下列清单中选出唯一一张最相关的物理表。"
-            "只输出 JSON：{\"table\":\"<表名>\",\"reason\":\"一句话说明\"}。\n"
-            f"表名必须与下列之一完全一致：{allowed}。\n"
-            f"{catalog_text}"
-        )
-    )
-    human = HumanMessage(content=q)
+    sys = SystemMessage(content=sys_text)
+    human = HumanMessage(content=user_text)
     try:
         out = llm.invoke([sys, human])
         text = out.content if isinstance(out.content, str) else str(out.content)
@@ -157,7 +199,16 @@ def pick_table_from_catalog(state: ChatBiState) -> dict[str, Any]:
         picked = fallback_pick_table(q)
         name = picked.table
         reason = "模型不可用或解析失败，已按关键词回退。"
+        text = "（异常，已关键词回退）"
+    else:
+        text = text.strip()
     return {
+        **_llm_trace(
+            "pick_table_from_catalog",
+            system_text=sys_text,
+            user_text=user_text,
+            assistant=text,
+        ),
         "target_table": name,
         "table_pick_reason": reason,
         "phase": "table_picked",
@@ -174,9 +225,21 @@ def _table_context_line(state: ChatBiState, meta: SingleTableModel) -> str:
 
 def analyze_dims_metrics(state: ChatBiState) -> dict[str, Any]:
     q = state["user_query"]
+    user_text = _user_block(
+        state,
+        f"目标物理表：{state.get('target_table')}（仅允许使用该表的维度与指标）\n用户问题：{q}",
+    )
     meta = get_table_model(state.get("target_table"))
     prefix = _table_context_line(state, meta)
     llm = try_make_chat_model()
+    allowed_d = ", ".join(meta.dimensions)
+    allowed_m = ", ".join(meta.metrics)
+    sys_text = (
+        "你是语义分析助手。根据用户问题和下列允许的维度、指标，选出子集并说明。"
+        f"允许维度字段名（英文）: {allowed_d}；允许指标字段名: {allowed_m}。\n"
+        "仅输出 JSON："
+        '{"dimensions":["..."],"metrics":["..."],"analysis_summary":"中文简要说明选用理由与口径"}'
+    )
     if llm is None:
         dims, mets, summary = fallback_analyze_dims_metrics(q, meta)
         return {
@@ -185,19 +248,8 @@ def analyze_dims_metrics(state: ChatBiState) -> dict[str, Any]:
             "analysis_summary": prefix + summary,
             "phase": "analysis_ready",
         }
-    allowed_d = ", ".join(meta.dimensions)
-    allowed_m = ", ".join(meta.metrics)
-    sys = SystemMessage(
-        content=(
-            "你是语义分析助手。根据用户问题和下列允许的维度、指标，选出子集并说明。"
-            f"允许维度字段名（英文）: {allowed_d}；允许指标字段名: {allowed_m}。\n"
-            "仅输出 JSON："
-            '{"dimensions":["..."],"metrics":["..."],"analysis_summary":"中文简要说明选用理由与口径"}'
-        )
-    )
-    human = HumanMessage(
-        content=f"目标物理表：{meta.table}（仅允许使用该表的维度与指标）\n用户问题：{q}"
-    )
+    sys = SystemMessage(content=sys_text)
+    human = HumanMessage(content=user_text)
     try:
         out = llm.invoke([sys, human])
         text = out.content if isinstance(out.content, str) else str(out.content)
@@ -214,9 +266,17 @@ def analyze_dims_metrics(state: ChatBiState) -> dict[str, Any]:
                 summary = "已根据问题选择维度与指标。"
         except (json.JSONDecodeError, ValueError, TypeError):
             dims, mets, summary = fallback_analyze_dims_metrics(q, meta)
+            text = f"{text}\n（解析失败，已规则回退）"
     except Exception:
         dims, mets, summary = fallback_analyze_dims_metrics(q, meta)
+        text = "（模型调用异常，已规则回退）"
     return {
+        **_llm_trace(
+            "analyze_dims_metrics",
+            system_text=sys_text,
+            user_text=user_text,
+            assistant=text.strip() if isinstance(text, str) else str(text),
+        ),
         "dimensions": dims,
         "metrics": mets,
         "analysis_summary": prefix + summary,
@@ -246,24 +306,23 @@ def generate_sql(state: ChatBiState) -> dict[str, Any]:
         sql = fallback_generate_sql(meta, dims, mets, prev_error)
         return {"sql": sql, "sql_attempts": attempts, "phase": "sql_generating"}
     err = f"\n上次错误（请修正 SQL）：\n{prev_error}" if prev_error else ""
-    sys = SystemMessage(
-        content=(
-            "你是 SQL 生成器。只输出一条可在 MySQL 8 上直接执行的 SELECT（单语句），"
-            f"目标表名小写 `{meta.table}`，表别名 `{meta.table_alias}`。"
-            f"仅允许使用维度列: {list(meta.dimensions)}；指标用 SUM、COUNT 等与元数据语义一致的聚合。"
-            "使用 MySQL 语法（如需要可用反引号包裹标识符）；末尾不要分号；建议使用 LIMIT 限制行数；"
-            "不要输出解释；SQL 请放在 ```sql 代码块内。"
-            f"{err}"
-        )
+    sys_text = (
+        "你是 SQL 生成器。只输出一条可在 MySQL 8 上直接执行的 SELECT（单语句），"
+        f"目标表名小写 `{meta.table}`，表别名 `{meta.table_alias}`。"
+        f"仅允许使用维度列: {list(meta.dimensions)}；指标用 SUM、COUNT 等与元数据语义一致的聚合。"
+        "使用 MySQL 语法（如需要可用反引号包裹标识符）；末尾不要分号；建议使用 LIMIT 限制行数；"
+        "不要输出解释；SQL 请放在 ```sql 代码块内。"
+        f"{err}"
     )
-    human = HumanMessage(
-        content=(
-            f"目标物理表：{meta.table}\n"
-            f"用户问题：{state['user_query']}\n"
-            f"维度：{state.get('dimensions')}\n指标：{state.get('metrics')}\n"
-            "生成单表查询 SQL。"
-        )
+    core_human = (
+        f"目标物理表：{meta.table}\n"
+        f"用户问题：{state['user_query']}\n"
+        f"维度：{state.get('dimensions')}\n指标：{state.get('metrics')}\n"
+        "生成单表查询 SQL。"
     )
+    user_text = _user_block(state, core_human)
+    sys = SystemMessage(content=sys_text)
+    human = HumanMessage(content=user_text)
     try:
         out = llm.invoke([sys, human])
         text = out.content if isinstance(out.content, str) else str(out.content)
@@ -271,9 +330,21 @@ def generate_sql(state: ChatBiState) -> dict[str, Any]:
             sql = _extract_sql(text)
         except ValueError:
             sql = fallback_generate_sql(meta, dims, mets, prev_error)
+            text = f"{text}\n（无法解析 SQL，已规则回退）"
     except Exception:
         sql = fallback_generate_sql(meta, dims, mets, prev_error)
-    return {"sql": sql, "sql_attempts": attempts, "phase": "sql_generating"}
+        text = "（模型调用异常，已规则回退生成 SQL）"
+    return {
+        **_llm_trace(
+            "generate_sql",
+            system_text=sys_text,
+            user_text=user_text,
+            assistant=text.strip() if isinstance(text, str) else str(text),
+        ),
+        "sql": sql,
+        "sql_attempts": attempts,
+        "phase": "sql_generating",
+    }
 
 
 def validate_sql(state: ChatBiState) -> dict[str, Any]:
@@ -322,6 +393,15 @@ def summarize_answer(state: ChatBiState) -> dict[str, Any]:
     preview = state.get("query_result_preview") or []
     preview_json = json.dumps(preview, ensure_ascii=False, default=str)[:6000]
     llm = try_make_chat_model()
+    sys_text = (
+        "你是数据分析助手。查询已在数据库执行。根据下方「结果节选」用 2～5 句中文给出简要结论，"
+        "可概括行数或明显趋势；勿重复粘贴完整 SQL；勿编造节选之外的数据。"
+    )
+    core_human = (
+        f"用户问题：{q}\n分析说明：{analysis}\nSQL：\n{sql}\n\n"
+        f"返回行数（最多截断预览）：{n}\n结果节选（JSON）：\n{preview_json}"
+    )
+    user_text = _user_block(state, core_human)
     if llm is None:
         text = fallback_summarize_answer(
             analysis,
@@ -331,18 +411,8 @@ def summarize_answer(state: ChatBiState) -> dict[str, Any]:
             preview_json=preview_json,
         )
         return {"final_answer": text, "terminal": "success", "phase": "done"}
-    sys = SystemMessage(
-        content=(
-            "你是数据分析助手。查询已在数据库执行。根据下方「结果节选」用 2～5 句中文给出简要结论，"
-            "可概括行数或明显趋势；勿重复粘贴完整 SQL；勿编造节选之外的数据。"
-        )
-    )
-    human = HumanMessage(
-        content=(
-            f"用户问题：{q}\n分析说明：{analysis}\nSQL：\n{sql}\n\n"
-            f"返回行数（最多截断预览）：{n}\n结果节选（JSON）：\n{preview_json}"
-        )
-    )
+    sys = SystemMessage(content=sys_text)
+    human = HumanMessage(content=user_text)
     try:
         out = llm.invoke([sys, human])
         content = out.content if isinstance(out.content, str) else str(out.content)
@@ -362,7 +432,18 @@ def summarize_answer(state: ChatBiState) -> dict[str, Any]:
             query_row_count=n,
             preview_json=preview_json,
         )
-    return {"final_answer": content, "terminal": "success", "phase": "done"}
+    trace_out = content if isinstance(content, str) else str(content)
+    return {
+        **_llm_trace(
+            "summarize_answer",
+            system_text=sys_text,
+            user_text=user_text,
+            assistant=trace_out.strip(),
+        ),
+        "final_answer": content,
+        "terminal": "success",
+        "phase": "done",
+    }
 
 
 def sql_retry_exhausted(state: ChatBiState) -> dict[str, Any]:
@@ -440,15 +521,36 @@ def build_chatbi_graph() -> Any:
     return g.compile()
 
 
-def run_chatbi(user_query: str) -> ChatBiState:
+def run_chatbi(
+    user_query: str,
+    *,
+    conversation_context: str = "",
+) -> ChatBiState:
     app = build_chatbi_graph()
-    return app.invoke({"user_query": user_query})
+    return app.invoke(
+        {
+            "user_query": user_query,
+            "conversation_context": conversation_context,
+            "llm_traces": [],
+        }
+    )
 
 
-def stream_chatbi_phases(user_query: str) -> Iterator[Mapping[str, Any]]:
+def stream_chatbi_phases(
+    user_query: str,
+    *,
+    conversation_context: str = "",
+) -> Iterator[Mapping[str, Any]]:
     """按节点产出阶段信息，便于前端展示「生成中」等状态。"""
     app = build_chatbi_graph()
-    for update in app.stream({"user_query": user_query}, stream_mode="updates"):
+    for update in app.stream(
+        {
+            "user_query": user_query,
+            "conversation_context": conversation_context,
+            "llm_traces": [],
+        },
+        stream_mode="updates",
+    ):
         for node, payload in update.items():
             phase = payload.get("phase") if isinstance(payload, dict) else None
             yield {"node": node, "phase": phase, "partial": payload}

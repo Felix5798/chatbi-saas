@@ -110,9 +110,13 @@ async def chatbi_list_conversations(
 @router.get("/conversations/{conversation_id}/turns")
 async def chatbi_get_conversation_turns(
     conversation_id: str,
+    include_thinking: bool = Query(
+        False,
+        description="为 true 时返回每轮 thinking_trace（与流式「思考过程」文案一致；体积小于 llm_traces）",
+    ),
     include_llm_traces: bool = Query(
         False,
-        description="为 true 时返回每轮的 llm_traces（体积较大，调试用途）",
+        description="为 true 时返回每轮 llm_traces（完整 prompt，体积较大，调试用途）",
     ),
 ) -> dict[str, Any]:
     """返回指定会话在 MongoDB 中的全部轮次（含 user_query、final_answer、state 等）。"""
@@ -126,6 +130,8 @@ async def chatbi_get_conversation_turns(
     for i, t in enumerate(turns, start=1):
         item = dict(t) if isinstance(t, dict) else {"value": t}
         item["turn_index"] = i
+        if not include_thinking:
+            item.pop("thinking_trace", None)
         if not include_llm_traces:
             item.pop("llm_traces", None)
         indexed.append(item)

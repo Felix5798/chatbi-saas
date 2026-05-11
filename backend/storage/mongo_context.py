@@ -123,9 +123,15 @@ def build_turn_document(*, user_query: str, merged_state: dict[str, Any]) -> dic
     snap: dict[str, Any] = {k: merged_state.get(k) for k in keys}
     snap["query_result_preview"] = preview
 
+    tt = merged_state.get("thinking_trace")
+    if not isinstance(tt, list):
+        tt = []
+    tt_strs = [str(x) for x in tt if str(x).strip()]
+
     return {
         "user_query": user_query,
         "final_answer": (merged_state.get("final_answer") or "").strip(),
+        "thinking_trace": tt_strs,
         "llm_traces": merged_state.get("llm_traces") or [],
         "state": snap,
     }

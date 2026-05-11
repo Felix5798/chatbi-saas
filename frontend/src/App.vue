@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, nextTick, computed, onMounted } from 'vue'
+import { ref, nextTick, computed, onMounted, watch } from 'vue'
 import type { ChatBiEvent, ConversationSummary, ConversationTurn } from './api/chatbi'
 import {
   apiUrl,
@@ -67,11 +67,14 @@ function turnsToMessages(turns: ConversationTurn[]): ChatMessage[] {
         ? String((st as { terminal?: string }).terminal ?? '').trim()
         : ''
     const fa = String(t.final_answer ?? '').trim()
+    const trace = Array.isArray(t.thinking_trace)
+      ? t.thinking_trace.map((x) => String(x))
+      : []
     out.push({
       id: uid(),
       role: 'assistant',
       text: fa || '（无正文回复）',
-      details: [],
+      details: trace,
       status: 'done',
       terminal: terminal || undefined,
     })
@@ -95,7 +98,7 @@ async function selectHistory(cid: string): Promise<void> {
   if (loading.value) return
   errorBanner.value = ''
   try {
-    const data = await fetchConversationTurns(cid)
+    const data = await fetchConversationTurns(cid, { includeThinking: showTrace.value })
     conversationId.value = data.conversation_id
     messages.value = turnsToMessages(data.turns ?? [])
     await scrollToBottom()
@@ -104,6 +107,20 @@ async function selectHistory(cid: string): Promise<void> {
     errorBanner.value = `加载对话失败：${msg}`
   }
 }
+
+watch(showTrace, async () => {
+  const cid = conversationId.value
+  if (!cid || loading.value) return
+  errorBanner.value = ''
+  try {
+    const data = await fetchConversationTurns(cid, { includeThinking: showTrace.value })
+    messages.value = turnsToMessages(data.turns ?? [])
+    await scrollToBottom()
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e)
+    errorBanner.value = `加载思考过程失败：${msg}`
+  }
+})
 
 async function deleteHistory(cid: string): Promise<void> {
   if (!window.confirm('确定删除该会话？删除后不可恢复。')) return
@@ -349,6 +366,7 @@ function onKeydown(e: KeyboardEvent) {
         <input v-model="showTrace" type="checkbox" />
         显示「思考过程」
       </label>
+      <p class="trace-toggle-hint">关闭时不请求历史思考文本；打开后点击会话或切换开关将加载步骤记录。</p>
 
       <div class="history">
         <div class="history-head">
@@ -541,6 +559,13 @@ function onKeydown(e: KeyboardEvent) {
   align-items: center;
   gap: 8px;
   cursor: pointer;
+}
+
+.trace-toggle-hint {
+  margin: -8px 0 0;
+  font-size: 0.72rem;
+  line-height: 1.4;
+  color: var(--text-muted);
 }
 
 .history {

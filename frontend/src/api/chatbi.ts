@@ -77,6 +77,8 @@ export type ConversationTurn = {
   turn_index: number
   user_query?: string
   final_answer?: string
+  /** 与流式 SSE 步骤对齐的思考过程行（需 include_thinking=true） */
+  thinking_trace?: string[]
   state?: { terminal?: string }
   [key: string]: unknown
 }
@@ -105,9 +107,10 @@ export async function fetchConversationList(options?: {
 /** GET /chatbi/conversations/:id/turns：该会话全部轮次。 */
 export async function fetchConversationTurns(
   conversationId: string,
-  opts?: { includeLlmTraces?: boolean },
+  opts?: { includeThinking?: boolean; includeLlmTraces?: boolean },
 ): Promise<ConversationTurnsPayload> {
   const q = new URLSearchParams()
+  if (opts?.includeThinking) q.set('include_thinking', 'true')
   if (opts?.includeLlmTraces) q.set('include_llm_traces', 'true')
   const suffix = q.toString() ? `?${q}` : ''
   const res = await fetch(

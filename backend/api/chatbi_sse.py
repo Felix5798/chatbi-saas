@@ -34,6 +34,26 @@ def _sse_frame(data: dict[str, Any]) -> bytes:
     return f"data: {json.dumps(data, ensure_ascii=False)}\n\n".encode("utf-8")
 
 
+def _thinking_line_from_sse_event(ev: Mapping[str, Any]) -> str | None:
+    """与前端 `formatDetail` 对齐，便于历史会话还原「思考过程」。"""
+    kind = ev.get("event")
+    if kind == "step":
+        n = ev.get("step")
+        ns = str(n) if n is not None else "?"
+        body = str(ev.get("content") or "").strip()
+        if not body:
+            return None
+        return f"[步骤 {ns}]\n{body}"
+    if kind == "progress":
+        m = str(ev.get("message") or "").strip()
+        return f"· {m}" if m else None
+    if kind == "terminal":
+        return f"[结束] {ev.get('terminal', '')}"
+    if kind == "error":
+        return f"[错误] {ev.get('message', '')}"
+    return None
+
+
 async def sse_bytes_iter(
     *,
     puid: str,
@@ -60,6 +80,7 @@ async def sse_bytes_iter(
         }
     )
     merged_acc: dict[str, Any] = {}
+    thinking_lines: list[str] = []
     iterator = iter(
         stream_chatbi_steps(
             query,
@@ -73,14 +94,24 @@ async def sse_bytes_iter(
             chunk = await asyncio.to_thread(_next_chunk_or_done, iterator)
             if chunk is _NEXT_DONE:
                 break
-            yield _sse_frame(dict(chunk))
+            payload = dict(chunk)
+            line = _thinking_line_from_sse_event(payload)
+            if line:
+                thinking_lines.append(line)
+            yield _sse_frame(payload)
         yield _sse_frame({"event": "end"})
     except Exception as e:  # noqa: BLE001
         log.exception("chatbi_sse_failed")
-        yield _sse_frame({"event": "error", "message": str(e)})
+        err_ev = {"event": "error", "message": str(e)}
+        el = _thinking_line_from_sse_event(err_ev)
+        if el:
+            thinking_lines.append(el)
+        yield _sse_frame(err_ev)
         yield _sse_frame({"event": "end"})
     finally:
-        await asyncio.to_thread(persist_turn, puid, conversation_id, query, merged_acc)
+        to_save = dict(merged_acc)
+        to_save["thinking_trace"] = thinking_lines
+        await asyncio.to_thread(persist_turn, puid, conversation_id, query, to_save)
         log.info("chatbi_sse_finished")
 
 

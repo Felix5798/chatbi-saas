@@ -8,6 +8,8 @@ from typing import Any
 
 from pymongo import MongoClient
 
+from graph.token_estimate import estimate_tokens_scheme_c
+
 MAX_CONTEXT_TURNS = 5
 
 _client: MongoClient | None = None
@@ -51,25 +53,51 @@ def delete_conversation_context(conversation_id: str) -> int:
 
 
 def build_conversation_context_block(conversation_id: str) -> str:
-    """供当前轮 LLM 使用：仅最近 MAX_CONTEXT_TURNS 轮的用户/助手摘要。"""
+    """供当前轮 LLM 使用：最近 MAX_CONTEXT_TURNS 轮；超过估算 token 预算则丢最旧轮或截断正文。"""
     turns = load_turns(conversation_id)
     if not turns:
         return ""
-    lines: list[str] = [
+    max_tok = max(64, int(os.environ.get("CHATBI_HISTORY_MAX_ESTIMATED_TOKENS", "2500")))
+    header: list[str] = [
         "以下是本对话中此前的用户问题与助手最终回复（最多保留最近 "
         f"{MAX_CONTEXT_TURNS} 轮），仅供理解指代与延续分析；"
         "仍须以本轮「当前用户问题」为准执行取数流程。",
         "",
     ]
+
+    def render_slice(start_idx: int, slice_turns: list[dict[str, Any]]) -> str:
+        lines = list(header)
+        for j, t in enumerate(slice_turns):
+            i = start_idx + j + 1
+            uq = (t.get("user_query") or "").strip()
+            fa = (t.get("final_answer") or "").strip()
+            lines.append(f"【第 {i} 轮】")
+            lines.append(f"用户：{uq}")
+            lines.append(f"助手：{fa}")
+            lines.append("")
+        return "\n".join(lines).strip()
+
     start = max(0, len(turns) - MAX_CONTEXT_TURNS)
-    for i, t in enumerate(turns[start:], start=start + 1):
-        uq = (t.get("user_query") or "").strip()
-        fa = (t.get("final_answer") or "").strip()
-        lines.append(f"【第 {i} 轮】")
-        lines.append(f"用户：{uq}")
-        lines.append(f"助手：{fa}")
-        lines.append("")
-    return "\n".join(lines).strip()
+    chunk: list[dict[str, Any]] = list(turns[start:])
+    while chunk:
+        text = render_slice(start, chunk)
+        if estimate_tokens_scheme_c(text) <= max_tok:
+            return text
+        if len(chunk) > 1:
+            chunk = chunk[1:]
+            start += 1
+            continue
+        lone = dict(chunk[0])
+        uq = str(lone.get("user_query") or "")
+        fa = str(lone.get("final_answer") or "")
+        for lim in (3000, 1500, 800, 400, 200):
+            lone["user_query"] = uq[:lim]
+            lone["final_answer"] = fa[:lim]
+            text = render_slice(start, [lone])
+            if estimate_tokens_scheme_c(text) <= max_tok:
+                return text
+        return text
+    return "\n".join(header).strip()
 
 
 def append_turn(
@@ -99,8 +127,8 @@ def append_turn(
 def build_turn_document(*, user_query: str, merged_state: dict[str, Any]) -> dict[str, Any]:
     """Mongo 单轮文档：用户问题、完整 llm_traces、可序列化状态快照。"""
     preview = merged_state.get("query_result_preview")
-    if isinstance(preview, list) and len(preview) > 40:
-        preview = preview[:40]
+    if isinstance(preview, list) and len(preview) > 30:
+        preview = preview[:30]
 
     keys = (
         "terminal",

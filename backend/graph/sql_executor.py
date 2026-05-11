@@ -11,7 +11,7 @@ from typing import Any
 
 from sqlalchemy import create_engine, text
 
-MAX_FETCH_ROWS = int(os.environ.get("CHATBI_QUERY_MAX_ROWS", "500"))
+MAX_FETCH_ROWS = int(os.environ.get("CHATBI_QUERY_MAX_ROWS", "30"))
 
 _engine = None
 

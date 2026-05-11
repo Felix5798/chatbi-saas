@@ -18,6 +18,7 @@ from graph.llm_helpers import (
     table_context_line,
     user_block,
 )
+from graph.token_estimate import prompt_over_hard_limit_message
 from llm.llm_factory import try_make_chat_model
 from metadata.semantic_model import TABLE_CATALOG, format_table_catalog_for_llm, get_table_model
 from parse_utils.llm_text import parse_json_object_from_llm_text
@@ -53,6 +54,14 @@ def semantic_analysis(state: ChatBiState) -> dict[str, Any]:
     if llm is None:
         return {**out, **llm_error_return(
             MSG_NO_API_KEY,
+            node="pick_table_from_catalog",
+            system_text=sys_text,
+            user_text=user_text,
+        )}
+    budget_err = prompt_over_hard_limit_message(sys_text, user_text)
+    if budget_err:
+        return {**out, **llm_error_return(
+            budget_err,
             node="pick_table_from_catalog",
             system_text=sys_text,
             user_text=user_text,
@@ -121,6 +130,17 @@ def semantic_analysis(state: ChatBiState) -> dict[str, Any]:
     )
     sys_a = SystemMessage(content=sys_text_a)
     human_a = HumanMessage(content=user_text_a)
+    budget_err_a = prompt_over_hard_limit_message(sys_text_a, user_text_a)
+    if budget_err_a:
+        return _merge_llm_err(
+            out,
+            llm_error_return(
+                budget_err_a,
+                node="analyze_dims_metrics",
+                system_text=sys_text_a,
+                user_text=user_text_a,
+            ),
+        )
     try:
         aout = llm.invoke([sys_a, human_a])
         atext = aout.content if isinstance(aout.content, str) else str(aout.content)

@@ -16,6 +16,7 @@ from graph.llm_helpers import (
     llm_trace,
     user_block,
 )
+from graph.token_estimate import prompt_over_hard_limit_message
 from llm.llm_factory import try_make_chat_model
 from parse_utils.llm_text import parse_json_object_from_llm_text
 
@@ -33,6 +34,14 @@ def classify_need_sql(state: ChatBiState) -> dict[str, Any]:
     if llm is None:
         return llm_error_return(
             MSG_NO_API_KEY,
+            node="classify_need_sql",
+            system_text=sys_text,
+            user_text=user_text,
+        )
+    budget_err = prompt_over_hard_limit_message(sys_text, user_text)
+    if budget_err:
+        return llm_error_return(
+            budget_err,
             node="classify_need_sql",
             system_text=sys_text,
             user_text=user_text,

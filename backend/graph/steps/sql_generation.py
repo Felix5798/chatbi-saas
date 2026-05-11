@@ -16,8 +16,10 @@ from graph.llm_helpers import (
     sql_regeneration_feedback,
     user_block,
 )
+from graph.sql_ast_limits import apply_sql_ast_limits
 from graph.sql_puid_inject import inject_puid_into_select_sql
 from graph.sql_validator import validate_select_sql
+from graph.token_estimate import prompt_over_hard_limit_message
 from llm.llm_factory import try_make_chat_model
 from metadata.semantic_model import all_allowed_table_names, get_table_model
 from parse_utils.llm_text import extract_sql_from_llm_text
@@ -41,6 +43,8 @@ def sql_generation(state: ChatBiState) -> dict[str, Any]:
             f"目标表名小写 `{meta.table}`，表别名 `{meta.table_alias}`。"
             f"仅允许使用维度列: {list(meta.dimensions)}；指标用 SUM、COUNT 等与元数据语义一致的聚合。"
             "使用 MySQL 语法（如需要可用反引号包裹标识符）；末尾不要分号；建议使用 LIMIT 限制行数；"
+            "禁止 SELECT *，须明确列出列；SELECT 投影至多 10 列（仅保留关键维度与指标）；"
+            "WHERE 中 IN 枚举项勿超过约 50 个（大范围请改聚合或分段查询）；"
             "不要输出解释；SQL 请放在 ```sql 代码块内。"
             f"{err}"
         )
@@ -55,6 +59,16 @@ def sql_generation(state: ChatBiState) -> dict[str, Any]:
         if llm is None:
             r = llm_error_return(
                 MSG_NO_API_KEY,
+                node="generate_sql",
+                system_text=sys_text,
+                user_text=user_text,
+            )
+            r["llm_traces"] = all_traces + list(r.get("llm_traces") or [])
+            return r
+        budget_err = prompt_over_hard_limit_message(sys_text, user_text)
+        if budget_err:
+            r = llm_error_return(
+                budget_err,
                 node="generate_sql",
                 system_text=sys_text,
                 user_text=user_text,
@@ -99,6 +113,13 @@ def sql_generation(state: ChatBiState) -> dict[str, Any]:
         merged["sql_attempts"] = attempts
 
         ok, verr = _validate_sql(sql)
+        if ok:
+            ast_ok, ast_err, sql_ast = apply_sql_ast_limits(sql)
+            if not ast_ok:
+                ok, verr = False, ast_err
+            else:
+                sql = sql_ast
+                ok, verr = _validate_sql(sql)
         if ok:
             puid = (merged.get("puid") or "").strip()
             if puid:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -15,6 +16,7 @@ from graph.llm_helpers import (
     llm_trace,
     user_block,
 )
+from graph.token_estimate import prompt_over_hard_limit_message
 from llm.llm_factory import try_make_chat_model
 
 
@@ -24,7 +26,8 @@ def summarize_answer(state: ChatBiState) -> dict[str, Any]:
     analysis = state.get("analysis_summary", "")
     n = int(state.get("query_row_count") or 0)
     preview = state.get("query_result_preview") or []
-    preview_json = json.dumps(preview, ensure_ascii=False, default=str)[:6000]
+    prev_cap = max(500, int(os.environ.get("CHATBI_SUMMARIZE_PREVIEW_CHARS", "4000")))
+    preview_json = json.dumps(preview, ensure_ascii=False, default=str)[:prev_cap]
     sys_text = (
         "你是数据分析助手。查询已在数据库执行。根据下方「结果节选」用 2～5 句中文给出简要结论，"
         "可概括行数或明显趋势；勿重复粘贴完整 SQL；勿编造节选之外的数据。"
@@ -38,6 +41,14 @@ def summarize_answer(state: ChatBiState) -> dict[str, Any]:
     if llm is None:
         return llm_error_return(
             MSG_NO_API_KEY,
+            node="summarize_answer",
+            system_text=sys_text,
+            user_text=user_text,
+        )
+    budget_err = prompt_over_hard_limit_message(sys_text, user_text)
+    if budget_err:
+        return llm_error_return(
+            budget_err,
             node="summarize_answer",
             system_text=sys_text,
             user_text=user_text,

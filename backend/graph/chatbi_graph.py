@@ -19,6 +19,7 @@ TEMPLATE_SINGLE_TABLE = "single_table_select"
 class ChatBiState(TypedDict, total=False):
     user_query: str
     conversation_context: str
+    puid: str
     llm_traces: Annotated[list[dict[str, Any]], operator.add]
     need_sql: bool
     template_id: str
@@ -140,12 +141,14 @@ def run_chatbi(
     user_query: str,
     *,
     conversation_context: str = "",
+    puid: str = "",
 ) -> ChatBiState:
     app = build_chatbi_graph()
     return app.invoke(
         {
             "user_query": user_query,
             "conversation_context": conversation_context,
+            "puid": (puid or "").strip(),
             "llm_traces": [],
         }
     )
@@ -155,6 +158,7 @@ def stream_chatbi_phases(
     user_query: str,
     *,
     conversation_context: str = "",
+    puid: str = "",
 ) -> Iterator[Mapping[str, Any]]:
     """按节点产出阶段信息，便于前端展示「生成中」等状态。"""
     app = build_chatbi_graph()
@@ -162,6 +166,7 @@ def stream_chatbi_phases(
         {
             "user_query": user_query,
             "conversation_context": conversation_context,
+            "puid": (puid or "").strip(),
             "llm_traces": [],
         },
         stream_mode="updates",

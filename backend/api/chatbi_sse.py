@@ -64,6 +64,7 @@ async def sse_bytes_iter(
         stream_chatbi_steps(
             query,
             conversation_context=context_block,
+            puid=puid,
             merged_accumulator=merged_acc,
         )
     )

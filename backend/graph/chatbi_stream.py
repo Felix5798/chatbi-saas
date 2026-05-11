@@ -180,6 +180,7 @@ def stream_chatbi_steps(
     user_query: str,
     *,
     conversation_context: str = "",
+    puid: str = "",
     merged_accumulator: dict[str, Any] | None = None,
 ) -> Iterator[Mapping[str, Any]]:
     """产出 step / progress / terminal 事件，供 CLI 或 SSE 使用。"""
@@ -187,6 +188,7 @@ def stream_chatbi_steps(
     merged: dict[str, Any] = {
         "user_query": user_query,
         "conversation_context": conversation_context,
+        "puid": (puid or "").strip(),
     }
     if merged_accumulator is not None:
         merged_accumulator.clear()
@@ -195,6 +197,7 @@ def stream_chatbi_steps(
         {
             "user_query": user_query,
             "conversation_context": conversation_context,
+            "puid": (puid or "").strip(),
             "llm_traces": [],
         },
         stream_mode="updates",

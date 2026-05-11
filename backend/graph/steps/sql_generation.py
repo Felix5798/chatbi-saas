@@ -16,6 +16,7 @@ from graph.llm_helpers import (
     sql_regeneration_feedback,
     user_block,
 )
+from graph.sql_puid_inject import inject_puid_into_select_sql
 from graph.sql_validator import validate_select_sql
 from llm.llm_factory import try_make_chat_model
 from metadata.semantic_model import all_allowed_table_names, get_table_model
@@ -99,15 +100,24 @@ def sql_generation(state: ChatBiState) -> dict[str, Any]:
 
         ok, verr = _validate_sql(sql)
         if ok:
-            return {
-                "llm_traces": all_traces,
-                "sql": sql,
-                "sql_attempts": attempts,
-                "sql_valid": True,
-                "validation_error": "",
-                "execution_error": "",
-                "phase": "sql_validated",
-            }
+            puid = (merged.get("puid") or "").strip()
+            if puid:
+                inj_ok, sql_i, ierr = inject_puid_into_select_sql(sql, puid)
+                if not inj_ok:
+                    ok, verr = False, (ierr or "").strip() or "puid 条件注入失败"
+                else:
+                    sql = sql_i
+                    ok, verr = _validate_sql(sql)
+            if ok:
+                return {
+                    "llm_traces": all_traces,
+                    "sql": sql,
+                    "sql_attempts": attempts,
+                    "sql_valid": True,
+                    "validation_error": "",
+                    "execution_error": "",
+                    "phase": "sql_validated",
+                }
         merged["sql_valid"] = False
         merged["validation_error"] = verr
         merged["execution_error"] = ""

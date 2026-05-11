@@ -9,3 +9,4 @@ dashscope>=1.14.0
 sqlalchemy>=2.0.0
 pymysql>=1.1.0
 pymongo>=4.6.0
+sqlglot>=26.0.0

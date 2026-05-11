@@ -166,7 +166,9 @@ async def chatbi_run(body: ChatBiChatRequest) -> dict[str, Any]:
     puid = CHATBI_FIXED_PUID
     cid, is_new = _resolve_conversation(puid, body.conversation_id)
     ctx = build_conversation_context_block(cid)
-    state = await asyncio.to_thread(run_chatbi, body.query, conversation_context=ctx)
+    state = await asyncio.to_thread(
+        run_chatbi, body.query, conversation_context=ctx, puid=puid
+    )
     await asyncio.to_thread(_persist_turn, puid, cid, body.query, dict(state))
     log.info(
         "chatbi_run_done cid=%s terminal=%s phase=%s",

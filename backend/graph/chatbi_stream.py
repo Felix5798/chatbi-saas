@@ -31,9 +31,8 @@ def _labels_join(meta: Any, fields: list[str], labels: dict[str, str]) -> str:
 def _events_after_node(node: str, merged: dict[str, Any]) -> list[dict[str, Any]]:
     if merged.get("terminal") == "llm_error" and node in (
         "classify_need_sql",
-        "pick_table_from_catalog",
-        "analyze_dims_metrics",
-        "generate_sql",
+        "semantic_analysis",
+        "sql_generation",
         "summarize_answer",
     ):
         msg = (merged.get("final_answer") or "").strip() or "模型调用失败。"
@@ -45,22 +44,21 @@ def _events_after_node(node: str, merged: dict[str, Any]) -> list[dict[str, Any]
     out: list[dict[str, Any]] = []
 
     if node == "classify_need_sql":
-        if merged.get("need_sql"):
+        if merged.get("terminal") == "refuse":
+            body = (merged.get("final_answer") or "").strip()
+            out.append(
+                _step(
+                    1,
+                    "当前问题不属于数据分析取数场景，无法按数据查询流程回答。\n" + body,
+                )
+            )
+            out.append({"event": "terminal", "terminal": "refuse"})
+        elif merged.get("need_sql"):
             out.append(
                 _step(1, "这是一个数据分析类的问题，下面我们进行回答。")
             )
 
-    elif node == "refuse_reply":
-        body = (merged.get("final_answer") or "").strip()
-        out.append(
-            _step(
-                1,
-                "当前问题不属于数据分析取数场景，无法按数据查询流程回答。\n" + body,
-            )
-        )
-        out.append({"event": "terminal", "terminal": "refuse"})
-
-    elif node == "select_template":
+    elif node == "semantic_analysis":
         tid = merged.get("template_id") or TEMPLATE_SINGLE_TABLE
         out.append(
             _step(
@@ -69,8 +67,6 @@ def _events_after_node(node: str, merged: dict[str, Any]) -> list[dict[str, Any]
                 f"（模板标识：`{tid}`；当前系统仅支持该模板）。",
             )
         )
-
-    elif node == "pick_table_from_catalog":
         tbl = (merged.get("target_table") or "").strip()
         if tbl:
             out.append(
@@ -79,34 +75,46 @@ def _events_after_node(node: str, merged: dict[str, Any]) -> list[dict[str, Any]
                     "message": f"已选定数据表 `{tbl}`，正在分析维度与指标…",
                 }
             )
-
-    elif node == "generate_sql":
-        out.append(
-            {
-                "event": "progress",
-                "message": "SQL 草案已写出，正在校验…",
-            }
-        )
-
-    elif node == "analyze_dims_metrics":
         meta = get_table_model(merged.get("target_table"))
         dims = list(merged.get("dimensions") or [])
         mets = list(merged.get("metrics") or [])
-        dim_txt = _labels_join(meta, dims, meta.dimension_labels)
-        met_txt = _labels_join(meta, mets, meta.metric_labels)
-        reason = (merged.get("table_pick_reason") or "").strip()
-        reason_line = f"选表说明：{reason}\n" if reason else ""
-        out.append(
-            _step(
-                3,
-                "经过分析，本问题的指标为："
-                f"{met_txt}\n维度为：{dim_txt}\n{reason_line}"
-                f"将查询数据表：`{meta.table}`。",
+        if dims and mets:
+            dim_txt = _labels_join(meta, dims, meta.dimension_labels)
+            met_txt = _labels_join(meta, mets, meta.metric_labels)
+            reason = (merged.get("table_pick_reason") or "").strip()
+            reason_line = f"选表说明：{reason}\n" if reason else ""
+            out.append(
+                _step(
+                    3,
+                    "经过分析，本问题的指标为："
+                    f"{met_txt}\n维度为：{dim_txt}\n{reason_line}"
+                    f"将查询数据表：`{meta.table}`。",
+                )
             )
-        )
 
-    elif node == "validate_sql":
-        if merged.get("sql_valid"):
+    elif node == "sql_generation":
+        if merged.get("terminal") == "sql_error":
+            err = (
+                (merged.get("execution_error") or "").strip()
+                or (merged.get("validation_error") or "").strip()
+                or "未知错误"
+            )
+            sql = (merged.get("sql") or "").strip()
+            out.append(
+                _step(
+                    4,
+                    "多次校验或执行未通过，最后一次 SQL 如下：\n"
+                    f"错误：{err}\n```sql\n{sql}\n```",
+                )
+            )
+            out.append(
+                _step(
+                    5,
+                    "已超过最大重试次数；请检查数据库连接、语义层与 SQL 后重试。",
+                )
+            )
+            out.append({"event": "terminal", "terminal": "sql_error"})
+        elif merged.get("sql_valid"):
             sql = (merged.get("sql") or "").strip()
             out.append(
                 _step(4, "我们生成的 SQL 如下：\n```sql\n" + sql + "\n```")
@@ -117,15 +125,6 @@ def _events_after_node(node: str, merged: dict[str, Any]) -> list[dict[str, Any]
                     "message": "SQL 校验通过，正在连接数据库执行查询…",
                 }
             )
-        else:
-            attempts = int(merged.get("sql_attempts") or 0)
-            if attempts < MAX_SQL_ATTEMPTS:
-                out.append(
-                    {
-                        "event": "progress",
-                        "message": "SQL 校验未通过，正在重新生成…",
-                    }
-                )
 
     elif node == "execute_query":
         if merged.get("execution_ok"):

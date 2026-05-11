@@ -20,7 +20,16 @@ def configure_chatbi_logging() -> None:
     else:
         root.setLevel(min(root.level, level))
 
-    for name in ("graph", "api", "llm", "storage", "metadata", "logconfig", "__main__"):
+    for name in (
+        "graph",
+        "api",
+        "llm",
+        "storage",
+        "metadata",
+        "logconfig",
+        "parse_utils",
+        "__main__",
+    ):
         lg = logging.getLogger(name)
         lg.setLevel(level)
         if not lg.handlers:
